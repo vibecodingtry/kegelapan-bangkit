@@ -5,6 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <meta name="color-scheme" content="dark" />
     <link rel="icon" href="data:," />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml">
     <title>Kegelapan Bangkit — Arena Battler</title>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -485,7 +486,115 @@
           document.getElementById("soundIconOn").style.display = soundOn ? "" : "none";
           document.getElementById("soundIconOff").style.display = soundOn ? "none" : "";
           if (soundOn) ensureAudio();
+          if (musicGain && audioCtx) musicGain.gain.setTargetAtTime(soundOn ? MUSIC_VOL : 0, audioCtx.currentTime, 0.03);
         });
+
+        /* ---------- Background music: original chiptune, all synthesized ---------- */
+        var MUSIC_VOL = 0.16;
+        var musicGain = null, noiseBuf = null;
+        var musicTimer = null, musicStep = 0, musicNext = 0, musicPlaying = false;
+        var BPM = 142, STEP_DUR = 60 / BPM / 4, LOOP_STEPS = 64;
+        /* Dark heroic progression in D minor: Dm – Bb – Gm – A, one bar each */
+        var BASS_ROOTS = [38, 34, 43, 33]; /* D2, Bb1, G2, A1 (MIDI) */
+        var ARP_TONES = [
+          [62, 65, 69, 74], /* Dm: D4 F4 A4 D5 */
+          [58, 62, 65, 70], /* Bb: Bb3 D4 F4 Bb4 */
+          [55, 58, 62, 67], /* Gm: G3 Bb3 D4 G4 */
+          [57, 61, 64, 69]  /* A:  A3 C#4 E4 A4 */
+        ];
+        /* Original lead line: [startStep, midiNote, lengthInSteps] */
+        var MELODY = {};
+        [[0,74,4],[4,77,2],[6,81,2],[8,79,4],[12,77,4],
+         [16,77,6],[22,74,2],[24,70,4],[28,74,4],
+         [32,79,4],[36,82,2],[38,81,2],[40,79,4],[44,74,4],
+         [48,81,4],[52,85,2],[54,88,2],[56,81,8]
+        ].forEach(function(n){ MELODY[n[0]] = n; });
+        function mFreq(m){ return 440 * Math.pow(2, (m - 69) / 12); }
+        function mTone(freq, t, dur, type, vol){
+          var o = audioCtx.createOscillator(), g = audioCtx.createGain();
+          o.type = type; o.frequency.setValueAtTime(freq, t);
+          g.gain.setValueAtTime(0.0001, t);
+          g.gain.exponentialRampToValueAtTime(vol, t + 0.012);
+          g.gain.setValueAtTime(vol, t + Math.max(0.012, dur - 0.03));
+          g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+          o.connect(g); g.connect(musicGain);
+          o.start(t); o.stop(t + dur + 0.02);
+        }
+        function mKick(t){
+          var o = audioCtx.createOscillator(), g = audioCtx.createGain();
+          o.type = "sine";
+          o.frequency.setValueAtTime(130, t);
+          o.frequency.exponentialRampToValueAtTime(38, t + 0.11);
+          g.gain.setValueAtTime(0.9, t);
+          g.gain.exponentialRampToValueAtTime(0.0001, t + 0.13);
+          o.connect(g); g.connect(musicGain);
+          o.start(t); o.stop(t + 0.15);
+        }
+        function mNoise(t, dur, vol, freq){
+          if (!noiseBuf){
+            noiseBuf = audioCtx.createBuffer(1, Math.floor(audioCtx.sampleRate * 0.5), audioCtx.sampleRate);
+            var d = noiseBuf.getChannelData(0);
+            for (var i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+          }
+          var src = audioCtx.createBufferSource(); src.buffer = noiseBuf;
+          var f = audioCtx.createBiquadFilter(); f.type = "bandpass"; f.frequency.value = freq; f.Q.value = 0.9;
+          var g = audioCtx.createGain();
+          g.gain.setValueAtTime(vol, t);
+          g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+          src.connect(f); f.connect(g); g.connect(musicGain);
+          src.start(t); src.stop(t + dur + 0.02);
+        }
+        function playStep(step, t){
+          var bar = Math.floor(step / 16), s16 = step % 16;
+          /* Bass: driving eighth notes, root / octave */
+          if (s16 % 2 === 0){
+            mTone(mFreq(BASS_ROOTS[bar] + (s16 % 4 === 2 ? 12 : 0)), t, STEP_DUR * 1.8, "square", 0.34);
+          }
+          /* Arpeggio: 16th-note chord tones under the lead */
+          mTone(mFreq(ARP_TONES[bar][s16 % 4]), t, STEP_DUR * 0.95, "triangle", 0.16);
+          /* Lead melody */
+          var mel = MELODY[step];
+          if (mel) mTone(mFreq(mel[1]), t, STEP_DUR * mel[2] * 0.92, "square", 0.30);
+          /* Drums: kick on quarters, snare on 2 & 4, hats on offbeat eighths */
+          if (s16 % 4 === 0) mKick(t);
+          if (s16 === 4 || s16 === 12) mNoise(t, 0.09, 0.30, 1800);
+          else if (s16 % 2 === 0) mNoise(t, 0.03, 0.07, 7000);
+        }
+        function scheduleMusic(){
+          if (!audioCtx) return;
+          while (musicNext < audioCtx.currentTime + 0.12){
+            playStep(musicStep, musicNext);
+            musicNext += STEP_DUR;
+            musicStep = (musicStep + 1) % LOOP_STEPS;
+          }
+        }
+        function musicStart(){
+          if (!audioCtx || musicPlaying) return;
+          if (!musicGain){
+            musicGain = audioCtx.createGain();
+            musicGain.connect(audioCtx.destination);
+          }
+          musicGain.gain.setTargetAtTime(soundOn ? MUSIC_VOL : 0, audioCtx.currentTime, 0.05);
+          musicStep = 0;
+          musicNext = audioCtx.currentTime + 0.06;
+          musicTimer = setInterval(scheduleMusic, 25);
+          musicPlaying = true;
+        }
+        function musicPause(){
+          if (musicTimer){ clearInterval(musicTimer); musicTimer = null; }
+          musicPlaying = false;
+        }
+        function musicResume(){
+          if (!audioCtx || musicPlaying) return;
+          if (!musicGain){ musicStart(); return; }
+          musicNext = audioCtx.currentTime + 0.06;
+          musicTimer = setInterval(scheduleMusic, 25);
+          musicPlaying = true;
+        }
+        function musicStop(){
+          musicPause();
+          musicStep = 0;
+        }
 
         /* ---------- Game state ---------- */
         var state = "menu"; // menu | playing | upgrade | paused | over
@@ -701,6 +810,7 @@
 
         function gameOver(){
           state = "over";
+          musicStop();
           addParticles(player.x, player.y, 40, "#a855f7", 240);
           sfx.over();
           var isRecord = score > best;
@@ -779,9 +889,11 @@
         function togglePause(){
           if (state === "playing"){
             state = "paused";
+            musicPause();
             pauseOverlay.classList.remove("hidden");
           } else if (state === "paused"){
             state = "playing";
+            musicResume();
             pauseOverlay.classList.add("hidden");
           }
         }
@@ -796,6 +908,7 @@
           pauseOverlay.classList.add("hidden");
           upgradeOverlay.classList.add("hidden");
           state = "playing";
+          musicStart();
           startWave();
         }
         document.getElementById("startBtn").addEventListener("click", startGame);
